@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>L'Imposteur</title>
+<style>
+  body{font-family:system-ui,sans-serif;background:#15132b;color:#fff;margin:0;padding:20px}
+  main{max-width:420px;margin:auto;text-align:center}
+  input,button{width:100%;box-sizing:border-box;font-size:18px;padding:14px;margin:6px 0;border:0;border-radius:12px}
+  button{background:#ff5c72;color:#fff;font-weight:700}
+  button.alt{background:#37345f}
+  .card{background:#242145;border-radius:16px;padding:18px;margin:14px 0}
+  .big{font-size:32px;font-weight:800}
+  #qr{display:inline-block;background:#fff;padding:12px;border-radius:12px}
+  ul{list-style:none;padding:0} li{padding:6px}
+</style>
+</head>
+<body>
+<main><h1>🕵️ L'Imposteur</h1><div id="app">Connexion…</div></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+// ▼▼▼ À REMPLIR (Supabase > Project Settings > API) ▼▼▼
+const SUPABASE_URL = 'https://TON-PROJET.supabase.co';
+const SUPABASE_KEY = 'TA_CLE_PUBLISHABLE';   // jamais la clé secrète
+// ▲▲▲
+
+const app = document.getElementById('app');
+let db, code = new URLSearchParams(location.search).get('room')?.toUpperCase() || null;
+let last = '', show = false, state = null;
+
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+const btn = (text, fn, cls) => { const b = el('button', text, cls); b.onclick = fn; return b; };
+const field = (placeholder, value='') => { const i = el('input'); i.placeholder = placeholder; i.value = value; i.maxLength = 20; return i; };
+
+async function rpc(name, args) {
+  const { data, error } = await db.rpc(name, args);
+  if (error) { alert(error.message); throw error; }
+  return data;
+}
+function savedName() { try { return localStorage.getItem('pseudo') || ''; } catch { return ''; } }
+function keepName(n) { try { localStorage.setItem('pseudo', n); } catch {} }
+
+function home() {
+  const name = field('Ton pseudo', savedName());
+  const go = async () => {
+    const n = name.value.trim(); if (!n) return alert('Entre un pseudo');
+    keepName(n);
+    if (code) await rpc('join_room', { p_code: code, p_name: n });
+    else { code = await rpc('create_room', { p_name: n }); history.replaceState(null, '', '?room=' + code); }
+    refresh();
+  };
+  app.replaceChildren(name, btn(code ? 'Rejoindre la partie ' + code : 'Créer une partie', go));
+  if (code) app.append(btn('Créer une nouvelle partie', () => { location.href = location.pathname; }, 'alt'));
+}
+
+function playerList(s) {
+  const ul = el('ul');
+  for (const p of s.players) ul.append(el('li', (p.alive ? '🙂 ' : '💀 ') + p.name + (p.id === s.me ? ' (toi)' : '') + (s.status === 'vote' && p.voted ? ' ✅' : '')));
+  return ul;
+}
+
+function secret(s) {
+  const card = el('div', '', 'card');
+  if (show) {
+    card.append(el('div', s.is_impostor ? 'Tu es l\'IMPOSTEUR' : s.word, 'big'), el('p', 'Catégorie : ' + s.category));
+  } else card.append(el('p', '🔒 Cache ton écran'));
+  card.append(btn(show ? 'Cacher' : 'Voir mon rôle', () => { show = !show; render(state); }, 'alt'));
+  return card;
+}
+
+function invite() {
+  const link = location.origin + location.pathname + '?room=' + code;
+  const qr = el('div'); qr.id = 'qr';
+  new QRCode(qr, { text: link, width: 180, height: 180 });
+  const share = btn('Inviter', async () => {
+    try {
+      if (navigator.share) await navigator.share({ title: 'L\'Imposteur', url: link });
+      else { await navigator.clipboard.writeText(link); alert('Lien copié'); }
+    } catch (e) { if (e.name !== 'AbortError') prompt('Copie ce lien', link); }
+  });
+  return [el('div', code, 'big'), qr, share];
+}
+
+function render(s) {
+  app.replaceChildren();
+  if (s.message) app.append(el('div', s.message, 'card'));
+  if (s.status === 'lobby') {
+    app.append(...invite(), el('p', s.players.length + ' joueur(s), minimum 3'), playerList(s));
+    if (s.is_host) { const b = btn('Lancer la partie', () => act('start_game')); b.disabled = s.players.length < 3; if (b.disabled) b.className = 'alt'; app.append(b); }
+    else app.append(el('p', 'En attente de l\'hôte…'));
+    return;
+  }
+  if (s.status === 'clues') {
+    app.append(el('h2', 'Tour ' + s.round + ' : les indices'), secret(s),
+      el('p', 'À tour de rôle, dites UN mot en rapport avec le mot secret.'), playerList(s));
+    if (s.is_host) app.append(btn('Passer au vote', () => act('open_vote')));
+  }
+  if (s.status === 'vote') {
+    app.append(el('h2', 'Qui est l\'imposteur ?'), secret(s));
+    if (s.alive) for (const p of s.players.filter(p => p.alive && p.id !== s.me))
+      app.append(btn((s.my_vote === p.id ? '✅ ' : '') + p.name, () => act('cast_vote', { p_target: p.id }), 'alt'));
+    else app.append(el('p', 'Tu es éliminé, tu regardes.'));
+    app.append(playerList(s));
+    if (s.is_host) app.append(btn('Clore le vote', () => act('close_vote')));
+  }
+  if (s.status === 'guess') {
+    if (s.is_impostor) {
+      const g = field('Le mot secret ?');
+      app.append(el('p', 'Dernière chance ! Catégorie : ' + s.category), g,
+        btn('Deviner', () => g.value.trim() && act('guess_word', { p_guess: g.value })));
+    } else app.append(el('p', 'L\'imposteur tente de deviner le mot…'));
+  }
+  if (s.status === 'end') {
+    app.append(el('div', s.winner === 'impostor' ? '😈 L\'imposteur gagne' : '🎉 Les innocents gagnent', 'big'),
+      el('p', 'Imposteur : ' + s.impostor_name), el('p', 'Mot : ' + s.word), playerList(s));
+    if (s.is_host) app.append(btn('Rejouer', () => act('start_game')));
+  }
+}
+
+async function act(name, extra = {}) { await rpc(name, { p_code: code, ...extra }); refresh(); }
+
+let busy = false;
+async function refresh() {
+  if (!code || busy) return;
+  busy = true;
+  try {
+    const { data, error } = await db.rpc('get_state', { p_code: code });
+    if (error) return;
+    if (!data) { if (!last) return; last = ''; state = null; return home(); }
+    const snap = JSON.stringify(data);
+    if (snap === last) return;
+    if (state && data.status === 'clues' && ['lobby','end'].includes(state.status)) show = false;
+    last = snap; state = data; render(data);
+  } finally { busy = false; }
+}
+
+(async () => {
+  try {
+    db = supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
+    const { data } = await db.auth.getSession();
+    if (!data.session) { const { error } = await db.auth.signInAnonymously(); if (error) throw error; }
+    await refresh();
+    if (!state) home();
+    setInterval(refresh, 2000);
+  } catch (e) { app.textContent = 'Connexion impossible : vérifie la configuration Supabase (' + e.message + ')'; }
+})();
+</script>
+</body>
+</html>
